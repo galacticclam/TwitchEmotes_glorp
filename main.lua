@@ -1,175 +1,197 @@
+local glorpPath = "Interface\\AddOns\\TwitchEmotes_glorp\\emotes\\"
+local glorpTag = "|T(" .. glorpPath .. "[^:|]+%.tga)([^|]*)|t"
+local animations = {}
 local judhead_exists_both = {}
+local isSecret = issecretvalue or function() return false end
 
-function judhead_startup()
-    local suggestions = {};
-    local i = 1;
-
-    for k, v in pairs(judhead_emotes) do
-        if TwitchEmotes_defaultpack[k] ~= nil then
-            judhead_exists_both[k] = true
-        end
-
-        TwitchEmotes:AddEmote(k, k, v);
-
-        suggestions[i] = k;
-        i = i + 1;
+-- Texture tags start with display height, then width. Source coordinates
+-- always use the original pixel dimensions, independent of the display size.
+local function frameTag(path, data, frame, height, layout, suffix)
+    local top = frame * data.frameHeight
+    if not layout then
+        local width = math.floor(height * data.frameWidth / data.frameHeight + 0.5)
+        layout = ":" .. height .. ":" .. width .. ":0:0:"
     end
-
-    judhead_initsuggestions(suggestions);
+    return "|T" .. path .. layout .. data.imageWidth .. ":" .. data.imageHeight ..
+        ":0:" .. data.frameWidth .. ":" .. top .. ":" .. (top + data.frameHeight) ..
+        (suffix or "") .. "|t"
 end
 
--- Merges table entries from t2 into t1 if they don't exist in t1
-function judhead_concat(t1, t2)
-    local set = {}
-    for i=1,#t1 do
-        set[t1[i]] = true
-    end
+-- Chat insertion and small previews use different builders. Keep the base
+-- implementation for every path except the sheets registered by this pack.
+local buildChat = TwitchEmotes_BuildEmoteFrameString
+local buildSized = TwitchEmotes_BuildEmoteFrameStringWithDimensions
 
-    for i=1,#t2 do
-        if set[t2[i]] == nil then
-            t1[#t1+1] = t2[i]
-        end
-    end
-
-    return result
+function TwitchEmotes_BuildEmoteFrameString(path, data, frame)
+    if animations[path] then return frameTag(path, data, frame, 28) end
+    return buildChat(path, data, frame)
 end
 
-
-function judhead_get_id(text)
-    return string.match("Interface\\AddOns\\TwitchEmotes_glorp\\emotes\\Corpa.tga:28:28", "([^\\\\]+).tga:")
+function TwitchEmotes_BuildEmoteFrameStringWithDimensions(path, data, frame, width, height)
+    if animations[path] then return frameTag(path, data, frame, height or width or 28) end
+    return buildSized(path, data, frame, width, height)
 end
 
-function judhead_initsuggestions(suggestions)
-    if AllTwitchEmoteNames ~= nil and Emoticons_Settings ~= nil and Emoticons_RenderSuggestionFN ~= nil and Emoticons_Settings["ENABLE_AUTOCOMPLETE"] then
-
-        judhead_concat(suggestions, AllTwitchEmoteNames);
-        table.sort(suggestions);
-
-        for i=1, NUM_CHAT_WINDOWS do
-            local frame = _G["ChatFrame"..i]
-
-            local maxButtonCount = 20;
-
-            SetupAutoComplete(frame.editBox, suggestions, maxButtonCount, {
-                perWord = true,
-                activationChar = ':',
-                closingChar = ':',
-                minChars = 2,
-                fuzzyMatch = true,
-                onSuggestionApplied = function(suggestion)
-                    if UpdateEmoteStats ~= nil then
-                        UpdateEmoteStats(suggestion, true, false, false);
-                    end
-                end,
-                renderSuggestionFN = function(text)
-                    if judhead_emotes[text] ~= nil then
-                        if judhead_exists_both[text] ~= nil then
-                            return Emoticons_RenderSuggestionFN(text) .. "    |cffffff00<glorp and default pack>|r"
-                        end
-                        return Emoticons_RenderSuggestionFN(text) .. "    |cffffff00<glorp>|r"
-                    end
-                    return Emoticons_RenderSuggestionFN(text)
-                end,
-                suggestionBiasFN = function(suggestion, text)
-                    --Bias the sorting function towards the most autocompleted emotes
-                    if TwitchEmoteStatistics ~= nil and TwitchEmoteStatistics[suggestion] ~= nil then
-                        return TwitchEmoteStatistics[suggestion][1] * 5
-                    end
-                    return 0;
-                end,
-                interceptOnEnterPressed = true,
-                addSpace = true,
-                useTabToConfirm = Emoticons_Settings["AUTOCOMPLETE_CONFIRM_WITH_TAB"],
-                useArrowButtons = true,
-            });
-        end
-    end
+local function advance(path, args)
+    local data = animations[path]
+    if not data or data.nFrames == 1 then return nil end
+    -- Preserve size, offsets and any tint applied by the display surface.
+    local layout, suffix = args:match("^(:[^:]*:[^:]*:[^:]*:[^:]*:)%d+:%d+:%d+:%d+:%d+:%d+(.*)$")
+    local frame = TwitchEmotes_GetCurrentFrameNum(data)
+    local height = not layout and tonumber(args:match("^:(%d+)")) or 28
+    return frameTag(path, data, frame, height, layout, suffix)
 end
 
-function judhead_dump()
-    local str = ""
-    local i = 0
-
-    for k, v in pairs(judhead_emotes) do
-        str = str .. "|Htel:name = " .. k .. "\npath = " .. v .. "|h|T" .. v .. "|t|h "
-
-        i = i + 1
-        if i == 8 then
-            print(str)
-            str = ""
-            i = 0
-        end
-    end
-
-    if i > 0 then
-        print(str)
-    end
+local function forbidden(widget)
+    return widget.IsForbidden and widget:IsForbidden()
 end
 
-local function escpattern(x)
-    return (x:gsub('%%', '%%%%')
-             :gsub('^%^', '%%^')
-             :gsub('%$$', '%%$')
-             :gsub('%(', '%%(')
-             :gsub('%)', '%%)')
-             :gsub('%.', '%%.')
-             :gsub('%[', '%%[')
-             :gsub('%]', '%%]')
-             :gsub('%*', '%%*')
-             :gsub('%+', '%%+')
-             :gsub('%-', '%%-')
-             :gsub('%?', '%%?'))
+local function updateText(line)
+    local text = line:GetText()
+    if isSecret(text) or type(text) ~= "string" then return end
+    if not text:find(glorpPath, 1, true) then return false end
+    local updated = text:gsub(glorpTag, advance)
+    if updated ~= text then line:SetText(updated) end
+    return true
 end
 
-function TwitchEmotes_BuildEmoteFrameStringWithDimensions(imagepath, animdata,
-														framenum, framewidth,
-														frameheight)
-    local imageFrameHeight = animdata.imageFrameHeight
-    if imageFrameHeight == nil then
-        imageFrameHeight = animdata.imageWidth
-    end
-
-	local top = framenum * imageFrameHeight;
-	local bottom = top + imageFrameHeight;
-
-	local emoteStr = "|T" .. imagepath .. ":" .. frameheight .. ":" ..
-						framewidth .. ":0:0:" .. animdata.imageWidth .. ":" ..
-						animdata.imageHeight .. ":0:" .. animdata.imageWidth ..
-						":" .. top .. ":" .. bottom .. "|t";
-	return emoteStr
-end
-
-function TwitchEmotesAnimator_UpdateEmoteInFontString(fontstring, widthOverride, heightOverride)
-    local txt = fontstring:GetText();
-    if (txt ~= nil and not issecretvalue(txt)) then
-        for emoteTextureString in txt:gmatch("(|TInterface\\AddOns\\TwitchEmotes.-|t)") do
-            local imagepath = emoteTextureString:match("|T(Interface\\AddOns\\TwitchEmotes.-tga).-|t")
-
-            local animdata = TwitchEmotes_animation_metadata[imagepath];
-            -- print(animdata)
-            if (animdata ~= nil) then
-                local framenum = TwitchEmotes_GetCurrentFrameNum(animdata);
-                local nTxt;
-                if(widthOverride ~= nil or heightOverride ~= nil) then
-                    local correctedWidthOverride = (widthOverride * animdata.frameWidth) / animdata.frameHeight
-                    local str = TwitchEmotes_BuildEmoteFrameStringWithDimensions(imagepath, animdata, framenum, correctedWidthOverride, heightOverride)
-                    -- print(str)
-                    nTxt = txt:gsub(escpattern(emoteTextureString), str)
-                else
-                    local str = TwitchEmotes_BuildEmoteFrameString(imagepath, animdata, framenum)
-                    -- print(str)
-                    nTxt = txt:gsub(escpattern(emoteTextureString), str)
-                end
-
-                -- If we're updating a chat message we need to alter the messageInfo as wel
-                if (fontstring.messageInfo ~= nil) then
-                    fontstring.messageInfo.message = nTxt
-                end
-                fontstring:SetText(nTxt);
-                txt = nTxt;
+-- Remember only the identities of ordinary Blizzard messages. Mirrors may
+-- replace text in place, so always check their actual displayed text.
+local inactive = setmetatable({}, { __mode = "k" })
+local function updateLines(frame, mirrored)
+    if not frame or forbidden(frame) or not frame:IsShown() or not frame.visibleLines then return end
+    for _, line in ipairs(frame.visibleLines) do
+        if not forbidden(line) and (not line.IsShown or line:IsShown()) then
+            local info = not mirrored and line.messageInfo
+            if not info then
+                updateText(line)
+            elseif info ~= TwitchEmotes_HoverMessageInfo and not inactive[info] then
+                if updateText(line) == false then inactive[info] = true end
             end
         end
     end
 end
 
-judhead_startup();
+-- The base animator's private scan accepts only TwitchEmotes\\Emotes.
+-- Its public chat update still runs for glorp-only lines, including redraws.
+local function updateChat(source)
+    if not Emoticons_Settings.ENABLE_ANIMATEDEMOTES or not source or forbidden(source) then return end
+    local modules = EllesmereUI and EllesmereUI._ModuleNS
+    local chat = type(modules) == "table" and modules.EllesmereUIChat
+    local windows = type(chat) == "table" and chat._chatWins
+    local window = type(windows) == "table" and windows[source]
+    local mirror = type(window) == "table" and window.smf
+    if type(mirror) == "table" and type(mirror.IsShown) == "function" and not forbidden(mirror)
+        and mirror:IsShown() and type(mirror.visibleLines) == "table" then
+        if TwitchEmotes_HoverChatFrame ~= source then updateLines(mirror, true) end
+    else
+        updateLines(source, false)
+    end
+end
+
+local hasChatUpdate = type(TwitchEmotesAnimator_UpdateChatFrame) == "function"
+if hasChatUpdate then hooksecurefunc("TwitchEmotesAnimator_UpdateChatFrame", updateChat) end
+
+-- Autocomplete and statistics rows are updated directly by the base addon.
+hooksecurefunc("TwitchEmotesAnimator_UpdateEmoteInFontString", function(line, width, height)
+    if height == 16 and Emoticons_Settings.ENABLE_ANIMATEDEMOTES and not forbidden(line) then
+        updateText(line)
+    end
+end)
+
+-- Chattynator also uses the private path filter, but has its own render loop.
+local chattyFrames = setmetatable({}, { __mode = "k" })
+if TwitchEmotesAnimator_RegisterChattynatorFrame then
+    hooksecurefunc("TwitchEmotesAnimator_RegisterChattynatorFrame", function(frame, handler)
+        chattyFrames[frame] = handler
+    end)
+end
+
+local function updateFeatured(texture, keys, initial)
+    local data = keys and animations[TwitchEmotes_defaultpack[keys[1]]]
+    if not texture or not data then return end
+    if initial then
+        local scale = 70 / math.max(data.frameWidth, data.frameHeight)
+        texture:SetSize(data.frameWidth * scale, data.frameHeight * scale)
+    end
+    local top = initial and 0 or TwitchEmotes_GetCurrentFrameNum(data) * data.frameHeight
+    texture:SetTexCoord(0, data.frameWidth / data.imageWidth, top / data.imageHeight,
+        (top + data.frameHeight) / data.imageHeight)
+end
+
+if TwitchStatsScreen_OnLoad then
+    hooksecurefunc("TwitchStatsScreen_OnLoad", function()
+        updateFeatured(TwitchStatsScreen.topSentEmoteTexture, TwitchEmoteSentStatKeys, true)
+        updateFeatured(TwitchStatsScreen.topSeenEmoteTexture, TwitchEmoteRecievedStatKeys, true)
+    end)
+end
+
+local elapsedSinceUpdate = 0
+hooksecurefunc("TwitchEmotesAnimator_OnUpdate", function(_, elapsed)
+    if not Emoticons_Settings.ENABLE_ANIMATEDEMOTES then return end
+    elapsedSinceUpdate = elapsedSinceUpdate + elapsed
+    if elapsedSinceUpdate < 0.033 then return end
+    elapsedSinceUpdate = 0
+    if not hasChatUpdate then
+        for _, frameName in pairs(CHAT_FRAMES) do updateChat(_G[frameName]) end
+    end
+    for frame, handler in pairs(chattyFrames) do
+        if not forbidden(frame) and frame:IsVisible() and handler ~= TwitchEmotes_HoverChatFrame then
+            updateLines(frame, true)
+        end
+    end
+    if TwitchStatsScreen and TwitchStatsScreen:IsVisible() then
+        updateFeatured(TwitchStatsScreen.topSentEmoteTexture, TwitchEmoteSentStatKeys)
+        updateFeatured(TwitchStatsScreen.topSeenEmoteTexture, TwitchEmoteRecievedStatKeys)
+    end
+end)
+
+local function renderSuggestion(text)
+    local rendered = Emoticons_RenderSuggestionFN(text)
+    if not rendered or not judhead_emotes[text] then return rendered end
+    local label = judhead_exists_both[text] and "glorp and default pack" or "glorp"
+    return rendered .. "    |cffffff00<" .. label .. ">|r"
+end
+
+function judhead_startup()
+    local names = AllTwitchEmoteNames
+    local listed = {}
+    for _, name in ipairs(names or {}) do listed[name] = true end
+    for name, entry in pairs(judhead_emotes) do
+        if TwitchEmotes_defaultpack[name] then judhead_exists_both[name] = true end
+        -- Previews look up the entire registered string. Only static emotes
+        -- need the :height:width suffix, which isn't part of a metadata key.
+        local path = entry:match("^([^:]+%.tga)")
+        if path and TwitchEmotes_animation_metadata[path] then
+            animations[path] = TwitchEmotes_animation_metadata[path]
+            entry = path
+        end
+        TwitchEmotes:AddEmote(name, name, entry)
+        if names and not listed[name] then names[#names + 1] = name end
+    end
+    -- Reuse the base edit boxes and their shared list. Registering a second
+    -- set of OnChar and OnTabPressed hooks can apply a suggestion twice.
+    if not names or not Emoticons_Settings.ENABLE_AUTOCOMPLETE then return end
+    table.sort(names)
+    for _, frameName in pairs(CHAT_FRAMES) do
+        local frame = _G[frameName]
+        local box = frame and frame.editBox
+        if box and box.settings and box.settings.renderSuggestionFN == Emoticons_RenderSuggestionFN then
+            box.settings.renderSuggestionFN = renderSuggestion
+        end
+    end
+end
+
+function judhead_dump()
+    local entries = {}
+    for name, entry in pairs(judhead_emotes) do
+        local path = TwitchEmotes_defaultpack[name]
+        local data = animations[path]
+        local tag = data and frameTag(path, data, 0, 28) or ("|T" .. entry .. "|t")
+        entries[#entries + 1] = "|Htel:" .. name .. "|h" .. tag .. "|h"
+        if #entries == 8 then print(table.concat(entries, " ")); entries = {} end
+    end
+    if #entries > 0 then print(table.concat(entries, " ")) end
+end
+
+judhead_startup()

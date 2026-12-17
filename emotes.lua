@@ -1,4 +1,4 @@
-basePath = "Interface\\AddOns\\TwitchEmotes_glorp\\emotes\\"
+local basePath = "Interface\\AddOns\\TwitchEmotes_glorp\\emotes\\"
 
 judhead_emotes = {
     -- glorp Specfic Memes
@@ -244,7 +244,7 @@ judhead_emotes = {
     ["sAAAdge"] = basePath .. "sAAAdge.tga:28:28",
     ["Fridge"] = basePath .. "Fridge.tga:28:28",
     ["ono"] = basePath .. "ono.tga:28:28",
-    ["competitivo"] = basePath .. "Competitivo.tga:28:28",
+    ["competitivo"] = basePath .. "competitivo.tga:28:28",
     ["relajado"] = basePath .. "relajado.tga:28:28",
     ["relaxado"] = basePath .. "relajado.tga:28:28",
     ["FROG4"] = basePath .. "FROG4.tga:28:28",
