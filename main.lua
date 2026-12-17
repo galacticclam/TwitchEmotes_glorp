@@ -121,55 +121,83 @@ local function escpattern(x)
              :gsub('%?', '%%?'))
 end
 
+local basePath = basePath
+local emotePattern = "(|T(" .. basePath .. "[^:|]+%.tga)[^|]*|t)"
+local buildEmoteFrameString = TwitchEmotes_BuildEmoteFrameString
+local buildEmoteFrameStringWithDimensions = TwitchEmotes_BuildEmoteFrameStringWithDimensions
+
 function TwitchEmotes_BuildEmoteFrameStringWithDimensions(imagepath, animdata,
 														framenum, framewidth,
 														frameheight)
-    local imageFrameHeight = animdata.imageFrameHeight
-    if imageFrameHeight == nil then
-        imageFrameHeight = animdata.imageWidth
+    if imagepath:sub(1, #basePath) ~= basePath then
+        if framewidth == nil and frameheight == nil then
+            return buildEmoteFrameString(imagepath, animdata, framenum)
+        end
+        return buildEmoteFrameStringWithDimensions(imagepath, animdata, framenum, framewidth, frameheight)
     end
+
+    local imageFrameWidth = animdata.imageWidth
+    local imageFrameHeight = animdata.imageFrameHeight or animdata.imageWidth
+    if not animdata.imageFrameHeight and animdata.frameWidth ~= animdata.frameHeight then
+        imageFrameWidth = animdata.frameWidth
+        imageFrameHeight = animdata.frameHeight
+    end
+
+    frameheight = frameheight or 28
+    framewidth = math.floor(frameheight * imageFrameWidth / imageFrameHeight + 0.5)
 
 	local top = framenum * imageFrameHeight;
 	local bottom = top + imageFrameHeight;
 
 	local emoteStr = "|T" .. imagepath .. ":" .. frameheight .. ":" ..
 						framewidth .. ":0:0:" .. animdata.imageWidth .. ":" ..
-						animdata.imageHeight .. ":0:" .. animdata.imageWidth ..
+						animdata.imageHeight .. ":0:" .. imageFrameWidth ..
 						":" .. top .. ":" .. bottom .. "|t";
 	return emoteStr
 end
 
+TwitchEmotes_BuildEmoteFrameString = TwitchEmotes_BuildEmoteFrameStringWithDimensions
+
+local TwitchEmotesAnimator_UpdateEmoteInFontString
 function TwitchEmotesAnimator_UpdateEmoteInFontString(fontstring, widthOverride, heightOverride)
-    local txt = fontstring:GetText();
-    if (txt ~= nil and not issecretvalue(txt)) then
-        for emoteTextureString in txt:gmatch("(|TInterface\\AddOns\\TwitchEmotes.-|t)") do
-            local imagepath = emoteTextureString:match("|T(Interface\\AddOns\\TwitchEmotes.-tga).-|t")
-
-            local animdata = TwitchEmotes_animation_metadata[imagepath];
-            -- print(animdata)
-            if (animdata ~= nil) then
-                local framenum = TwitchEmotes_GetCurrentFrameNum(animdata);
-                local nTxt;
-                if(widthOverride ~= nil or heightOverride ~= nil) then
-                    local correctedWidthOverride = (widthOverride * animdata.frameWidth) / animdata.frameHeight
-                    local str = TwitchEmotes_BuildEmoteFrameStringWithDimensions(imagepath, animdata, framenum, correctedWidthOverride, heightOverride)
-                    -- print(str)
-                    nTxt = txt:gsub(escpattern(emoteTextureString), str)
-                else
-                    local str = TwitchEmotes_BuildEmoteFrameString(imagepath, animdata, framenum)
-                    -- print(str)
-                    nTxt = txt:gsub(escpattern(emoteTextureString), str)
-                end
-
-                -- If we're updating a chat message we need to alter the messageInfo as wel
-                if (fontstring.messageInfo ~= nil) then
-                    fontstring.messageInfo.message = nTxt
-                end
-                fontstring:SetText(nTxt);
-                txt = nTxt;
+    if not fontstring or not Emoticons_Settings["ENABLE_ANIMATEDEMOTES"] then return end
+    if fontstring.IsForbidden and fontstring:IsForbidden() then return end
+    if fontstring.IsShown and not fontstring:IsShown() then return end
+    if fontstring.visibleLines then
+        for _, line in ipairs(fontstring.visibleLines) do
+            if not TwitchEmotes_HoverMessageInfo or line.messageInfo ~= TwitchEmotes_HoverMessageInfo then
+                TwitchEmotesAnimator_UpdateEmoteInFontString(line, 28, 28)
             end
         end
+        return
     end
+
+    if not fontstring.GetText then return end
+    local txt = fontstring:GetText();
+    if (issecretvalue and issecretvalue(txt)) or type(txt) ~= "string" then return end
+    if txt:find(basePath, 1, true) then
+        local nTxt = txt
+        for emoteTextureString, imagepath in txt:gmatch(emotePattern) do
+            local animdata = TwitchEmotes_animation_metadata[imagepath];
+            if (animdata ~= nil) then
+                local framenum = TwitchEmotes_GetCurrentFrameNum(animdata);
+                local str = TwitchEmotes_BuildEmoteFrameStringWithDimensions(imagepath, animdata, framenum, widthOverride, heightOverride)
+                if not heightOverride then
+                    local rows = str:match(":(%d+:%d+)|t$")
+                    str = emoteTextureString:gsub("^(|T[^:]+:[^:]*:[^:]*:[^:]*:[^:]*:%d+:%d+:%d+:%d+:)%d+:%d+", "%1" .. rows)
+                end
+                if str ~= emoteTextureString then
+                    nTxt = nTxt:gsub(escpattern(emoteTextureString), str)
+                end
+            end
+        end
+        if nTxt ~= txt then fontstring:SetText(nTxt) end
+    end
+end
+
+hooksecurefunc("TwitchEmotesAnimator_UpdateEmoteInFontString", TwitchEmotesAnimator_UpdateEmoteInFontString)
+if TwitchEmotesAnimator_UpdateChatFrame then
+    hooksecurefunc("TwitchEmotesAnimator_UpdateChatFrame", TwitchEmotesAnimator_UpdateEmoteInFontString)
 end
 
 judhead_startup();
